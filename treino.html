@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Meu Plano de Corrida</title>
+    <style>
+        :root {
+            --primary: #d93856;
+            --bg: #f8f9fa;
+            --card-bg: #ffffff;
+            --text-main: #212529;
+            --text-muted: #6c757d;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg);
+            color: var(--text-main);
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+        }
+        h1, h2 { text-align: center; }
+        .card {
+            background-color: var(--card-bg);
+            border-radius: 12px;
+            padding: 20px;
+            margin-bottom: 20px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+        }
+        .form-group {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #eee;
+        }
+        .form-group:last-child { border-bottom: none; }
+        input[type="number"] {
+            width: 70px;
+            padding: 8px;
+            border: 1px solid #ccc;
+            border-radius: 6px;
+            font-size: 16px;
+            text-align: center;
+        }
+        button {
+            width: 100%;
+            background-color: var(--primary);
+            color: white;
+            border: none;
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 18px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+        button:active { background-color: #b52a45; }
+        
+        /* Active Screen Styles */
+        #active-screen { display: none; text-align: center; }
+        .phase-title {
+            font-size: 28px;
+            color: var(--primary);
+            font-weight: bold;
+            text-transform: uppercase;
+            margin-bottom: 5px;
+        }
+        .timer-display {
+            font-size: 72px;
+            font-weight: bold;
+            margin: 20px 0;
+            font-variant-numeric: tabular-nums;
+        }
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+        .metric-box {
+            background: var(--card-bg);
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+        }
+        .metric-value { font-size: 24px; font-weight: bold; }
+        .metric-label { font-size: 12px; color: var(--text-muted); text-transform: uppercase; }
+        .btn-stop { background-color: #333; margin-top: 20px;}
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="setup-screen">
+        <h1>Configurar Treino</h1>
+        <div class="card">
+            <div class="form-group">
+                <label>Aquecimento (min)</label>
+                <input type="number" id="in-warmup" value="5" min="0">
+            </div>
+            <div class="form-group">
+                <label>Repetições</label>
+                <input type="number" id="in-reps" value="6" min="1">
+            </div>
+            <div class="form-group">
+                <label>Tempo Corrida (min)</label>
+                <input type="number" id="in-run" value="1" min="1">
+            </div>
+            <div class="form-group">
+                <label>Tempo Caminhada (min)</label>
+                <input type="number" id="in-walk" value="2" min="1">
+            </div>
+            <div class="form-group">
+                <label>Caminhada Final (min)</label>
+                <input type="number" id="in-cooldown" value="5" min="0">
+            </div>
+        </div>
+        <button onclick="salvarEIniciar()">Salvar e Começar Treino</button>
+    </div>
+
+    <div id="active-screen">
+        <div class="phase-title" id="display-phase">Preparando...</div>
+        <div id="display-subtitle" style="color: var(--text-muted);">Aguardando permissões...</div>
+        
+        <div class="timer-display" id="display-timer">00:00</div>
+        
+        <div class="metrics-grid">
+            <div class="metric-box">
+                <div class="metric-value" id="display-pace">--:--</div>
+                <div class="metric-label">Pace Atual (min/km)</div>
+            </div>
+            <div class="metric-box">
+                <div class="metric-value" id="display-dist">0.00</div>
+                <div class="metric-label">Distância (km)</div>
+            </div>
+        </div>
+        
+        <button class="btn-stop" onclick="confirmarEncerramento()">Encerrar Treino</button>
+    </div>
+</div>
+
+<script>
+    // Variáveis de Controle
+    let treinoQueue = [];
+    let faseAtual = null;
+    let tempoRestanteFase = 0;
+    let timerInterval;
+    let geoWatchId;
+    let wakeLock = null;
+    
+    // Variáveis de GPS
+    let lastPosition = null;
+    let distanciaTotal = 0; // em km
+    let historicoPaces = []; // Para suavizar o pace
+    
+    // -----------------------------------------------------
+    // FUNÇÕES DE SISTEMA (ÁUDIO E TELA)
+    // -----------------------------------------------------
+    
+    function falar(texto) {
+        if ('speechSynthesis' in window) {
+            const utterance = new SpeechSynthesisUtterance(texto);
+            utterance.lang = 'pt-BR';
+            window.speechSynthesis.speak(utterance);
+        }
+    }
+
+    async function solicitarWakeLock() {
+        try {
+            if ('wakeLock' in navigator) {
+                wakeLock = await navigator.wakeLock.request('screen');
+                console.log('Tela mantida ativa.');
+            }
+        } catch (err) {
+            console.error(`Erro ao manter tela ligada: ${err.name}, ${err.message}`);
+        }
+    }
+
+    function liberarWakeLock() {
+        if (wakeLock !== null) {
+            wakeLock.release().then(() => {
+                wakeLock = null;
+                console.log('Tela liberada para apagar.');
+            });
+        }
+    }
+
+    // Reconectar a tela ativa caso o usuário minimize o navegador e volte
+    document.addEventListener('visibilitychange', async () => {
+        if (wakeLock !== null && document.visibilityState === 'visible') {
+            wakeLock = await navigator.wakeLock.request('screen');
+        }
+    });
+
+    // -----------------------------------------------------
+    // LÓGICA DO TREINO
+    // -----------------------------------------------------
+
+    function salvarEIniciar() {
+        const warmup = parseInt(document.getElementById('in-warmup').value) || 0;
+        const reps = parseInt(document.getElementById('in-reps').value) || 1;
+        const run = parseInt(document.getElementById('in-run').value) || 0;
+        const walk = parseInt(document.getElementById('in-walk').value) || 0;
+        const cooldown = parseInt(document.getElementById('in-cooldown').value) || 0;
+
+        // Resetar variáveis de métrica
+        distanciaTotal = 0;
+        lastPosition = null;
+        historicoPaces = [];
+        document.getElementById('display-dist').innerText = "0.00";
+        document.getElementById('display-pace').innerText = "--:--";
+
+        // Montar fila de fases do treino
+        treinoQueue = [];
+        if (warmup > 0) treinoQueue.push({ nome: 'Aquecimento', tempo: warmup * 60, msg: 'Iniciando aquecimento' });
+        
+        for (let i = 1; i <= reps; i++) {
+            treinoQueue.push({ nome: `Corrida ${i}/${reps}`, tempo: run * 60, msg: 'Comece a correr' });
+            treinoQueue.push({ nome: `Caminhada ${i}/${reps}`, tempo: walk * 60, msg: 'Pode caminhar' });
+        }
+        
+        if (cooldown > 0) treinoQueue.push({ nome: 'Caminhada Final', tempo: cooldown * 60, msg: 'Iniciando caminhada final' });
+
+        // Trocar de tela
+        document.getElementById('setup-screen').style.display = 'none';
+        document.getElementById('active-screen').style.display = 'block';
+
+        solicitarWakeLock(); // Trava a tela para não apagar
+        iniciarProximaFase();
+        iniciarGPS();
+    }
+
+    function iniciarProximaFase() {
+        if (treinoQueue.length === 0) {
+            falar("Treino concluído. Parabéns!");
+            document.getElementById('display-phase').innerText = "Treino Concluído!";
+            document.getElementById('display-subtitle').innerText = "Excelente trabalho!";
+            encerrarProcessos(false); // Encerra sem voltar para a tela inicial automaticamente
+            return;
+        }
+
+        faseAtual = treinoQueue.shift();
+        tempoRestanteFase = faseAtual.tempo;
+        
+        document.getElementById('display-phase').innerText = faseAtual.nome;
+        falar(faseAtual.msg);
+
+        clearInterval(timerInterval);
+        atualizarDisplayTempo();
+        timerInterval = setInterval(() => {
+            tempoRestanteFase--;
+            atualizarDisplayTempo();
+            if (tempoRestanteFase <= 0) {
+                iniciarProximaFase();
+            }
+        }, 1000);
+    }
+
+    function atualizarDisplayTempo() {
+        const m = Math.floor(tempoRestanteFase / 60).toString().padStart(2, '0');
+        const s = (tempoRestanteFase % 60).toString().padStart(2, '0');
+        document.getElementById('display-timer').innerText = `${m}:${s}`;
+    }
+
+    // -----------------------------------------------------
+    // LÓGICA DE GPS E MÉTRICAS
+    // -----------------------------------------------------
+
+    function iniciarGPS() {
+        if (!navigator.geolocation) {
+            document.getElementById('display-subtitle').innerText = "GPS não suportado";
+            return;
+        }
+
+        geoWatchId = navigator.geolocation.watchPosition(
+            (position) => {
+                document.getElementById('display-subtitle').innerText = "GPS Conectado";
+                const lat = position.coords.latitude;
+                const lon = position.coords.longitude;
+                const timestamp = position.timestamp;
+
+                if (lastPosition) {
+                    const distKm = calcularDistancia(lastPosition.lat, lastPosition.lon, lat, lon);
+                    const tempoSegundos = (timestamp - lastPosition.timestamp) / 1000;
+                    
+                    if (distKm > 0.002) { // Ignorar micromovimentos de ruído de GPS (< 2 metros)
+                        distanciaTotal += distKm;
+                        document.getElementById('display-dist').innerText = distanciaTotal.toFixed(2);
+                        
+                        // Calcular Pace (min/km)
+                        const velocidadeKmH = distKm / (tempoSegundos / 3600);
+                        let paceMinKm = 0;
+                        if (velocidadeKmH > 0) {
+                            paceMinKm = 60 / velocidadeKmH;
+                        }
+
+                        // Suavizar o pace (média das últimas 3 leituras)
+                        historicoPaces.push(paceMinKm);
+                        if(historicoPaces.length > 3) historicoPaces.shift();
+                        const paceMedio = historicoPaces.reduce((a,b)=>a+b,0) / historicoPaces.length;
+
+                        formatarEExibirPace(paceMedio);
+                    }
+                }
+
+                lastPosition = { lat, lon, timestamp };
+            },
+            (error) => {
+                document.getElementById('display-subtitle').innerText = "Buscando sinal GPS...";
+                console.warn('Erro GPS:', error.message);
+            },
+            { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 }
+        );
+    }
+
+    function calcularDistancia(lat1, lon1, lat2, lon2) {
+        // Fórmula de Haversine para distância entre coordenadas
+        const R = 6371; // Raio da terra em km
+        const dLat = (lat2 - lat1) * Math.PI / 180;
+        const dLon = (lon2 - lon1) * Math.PI / 180;
+        const a = 
+            Math.sin(dLat/2) * Math.sin(dLat/2) +
+            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        return R * c; // Distância em km
+    }
+
+    function formatarEExibirPace(paceDecimal) {
+        if (paceDecimal > 30 || paceDecimal < 1) { 
+            document.getElementById('display-pace').innerText = "--:--";
+            return;
+        }
+        const minutos = Math.floor(paceDecimal);
+        const segundos = Math.round((paceDecimal - minutos) * 60).toString().padStart(2, '0');
+        document.getElementById('display-pace').innerText = `${minutos}:${segundos}`;
+    }
+
+    // -----------------------------------------------------
+    // ENCERRAMENTO
+    // -----------------------------------------------------
+
+    function confirmarEncerramento() {
+        if(confirm("Tem certeza que deseja encerrar o treino agora?")) {
+            encerrarProcessos(true);
+        }
+    }
+
+    function encerrarProcessos(voltarParaInicio) {
+        clearInterval(timerInterval);
+        if (geoWatchId) navigator.geolocation.clearWatch(geoWatchId);
+        liberarWakeLock();
+        
+        if (voltarParaInicio) {
+            document.getElementById('setup-screen').style.display = 'block';
+            document.getElementById('active-screen').style.display = 'none';
+        }
+    }
+</script>
+
+</body>
+</html>
